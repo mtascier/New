@@ -18,3 +18,11 @@
 9. Read the protocol's own math docs: they often document the exact edge you'd "find" (SwapMath.md Fee Sizing).
 10. Symbolic execution (Halmos) of 512-bit mulDiv swap math OOMs in a 16 GB container. Use pure-function fuzz
     at 300k+ runs on the same properties instead; reserve Halmos for small helpers / bit-width-reduced code.
+
+## 2026-11-29 (afternoon) – Lido Lend, OZ uniswap-hooks/crosschain: no finding
+11. **Read the program's "known issues" definition first.** Lido counts docs-described behavior, tests-as-expected, and GitHub issues as known; OZ NatSpec WARNING/NOTE blocks pre-empt most "findings". Grep NatSpec for WARNING/NOTE before deep-diving a hypothesis.
+12. **Check live parameters before modeling impact.** Lido's lock-extension grief died on mainnet config (lockDuration=0, minActivationAmount=10 wstETH). Pull deployed config (state-mate/yaml, eth_call) in Phase 1.
+13. **"Inert" deployments** (components deployed, market not created) mean Critical "funds at risk" impacts are prospective; prefer programs with live TVL.
+14. **Model AMM economics numerically before writing a PoC.** A 20-line Python model killed the ReHypothecation sandwich hypothesis (pro-rata mint nets 0) in minutes.
+15. Fork-of-audited-code targets (Morpho fork) → the delta is small and usually the best-reviewed part; the *new* sibling repos (lend-markets) carry the risk.
+16. huntr OSS bounties closed 2026-06-30; Code4rena/Sherlock contests gone. Immunefi audit-comps (time-boxed, fresh code) are the best Phase-0 hits — check `endDate`.

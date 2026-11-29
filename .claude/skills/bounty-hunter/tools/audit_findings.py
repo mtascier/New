@@ -13,6 +13,7 @@ HEAD_PATTERNS = [
     re.compile(r"^\s*Issue\s+([HMLC]-\d+):\s*(.+)$"),          # Sherlock
     re.compile(r"^\s*(3\.\d+)\.?\s{1,6}([A-Z].{10,})$"),        # Zellic body/TOC
     re.compile(r"^\s*\[?([HMLC]-?\d{1,2})\]?[:.]\s+(.+)$"),     # C4 / generic
+    re.compile(r"^\s*(\d+\.\d+\.\d+)\s+([A-Z][^.]{12,}?)(?:\s*\.(?:\s*\.){2,}.*)?$"),  # Cyfrin TOC "8.1.1 Title . . . 16"
 ]
 STATUS = re.compile(r"ACKNOWLEDGED|WON'?T FIX|FIXED|RESOLVED|acknowledged|won't be fixed", re.I)
 
