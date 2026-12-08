@@ -358,3 +358,6 @@ svg.i { fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: rou
 
 .loading-bar { width: min(60vw, 260px); height: 2px; background: rgba(255, 255, 255, 0.1); margin-top: 14px; border-radius: 1px; overflow: hidden; }
 .loading-bar i { display: block; height: 100%; width: 0; background: var(--accent); transition: width 0.2s; }
+
+/* The opening shot is clean: no HUD peeking past the letterbox. */
+#ui.in-intro .hud-top, #ui.in-intro .hud-bottom { visibility: hidden; }

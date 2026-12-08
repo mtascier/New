@@ -8,6 +8,8 @@ Sources:
 
 Run:  python3 scripts/fetch_assets.py      (needs Pillow)
 Output goes to public/res/ and is committed, so builds never need network.
+Models are stored as self-contained glTF .json files (buffers embedded),
+because the artifact host serves no .bin/.glb files.
 """
 import io
 import json
@@ -97,7 +99,10 @@ def fetch_skies():
 def fetch_props():
     for pid in PROPS:
         folder = os.path.join(ROOT, 'props', pid)
+        if os.path.exists(os.path.join(folder, pid + '.json')):
+            continue
         if os.path.exists(os.path.join(folder, pid + '.gltf')):
+            embed_gltf(folder, pid)
             continue
         files = json.loads(get(API + pid))
         g = files['gltf']['1k']['gltf']
@@ -113,17 +118,60 @@ def fetch_props():
             else:
                 with open(out, 'wb') as f:
                     f.write(data)
+        embed_gltf(folder, pid)
         print('prop', pid)
 
 
-def fetch_character():
-    out = os.path.join(ROOT, 'character', 'xbot.glb')
-    if os.path.exists(out):
+def embed_gltf(folder, pid):
+    """gltf + bin -> one self-contained .json glTF (the web host serves no .bin)."""
+    import base64
+    src = os.path.join(folder, pid + '.gltf')
+    if not os.path.exists(src):
         return
+    j = json.load(open(src))
+    for b in j['buffers']:
+        uri = b.get('uri', '')
+        if uri and not uri.startswith('data:'):
+            data = open(os.path.join(folder, uri), 'rb').read()
+            b['uri'] = 'data:application/octet-stream;base64,' + base64.b64encode(data).decode()
+            os.remove(os.path.join(folder, uri))
+    with open(os.path.join(folder, pid + '.json'), 'w') as f:
+        json.dump(j, f, separators=(',', ':'))
+    os.remove(src)
+
+
+def glb_to_json(glb_path, out_path):
+    import base64
+    import struct
+    b = open(glb_path, 'rb').read()
+    off = 12
+    j = None
+    binchunk = b''
+    while off < len(b):
+        length, ctype = struct.unpack('<II', b[off:off + 8])
+        chunk = b[off + 8:off + 8 + length]
+        if ctype == 0x4E4F534A:
+            j = json.loads(chunk)
+        elif ctype == 0x004E4942:
+            binchunk = chunk
+        off += 8 + length
+    j['buffers'][0]['uri'] = 'data:application/octet-stream;base64,' + base64.b64encode(binchunk).decode()
+    with open(out_path, 'w') as f:
+        json.dump(j, f, separators=(',', ':'))
+    os.remove(glb_path)
+
+
+def fetch_character():
+    final = os.path.join(ROOT, 'character', 'xbot.json')
+    if os.path.exists(final):
+        return
+    out = os.path.join(ROOT, 'character', 'xbot.glb')
     os.makedirs(os.path.dirname(out), exist_ok=True)
-    with open(out, 'wb') as f:
-        f.write(get(CHARACTER_URL))
-    print('character', out)
+    if not os.path.exists(out):
+        with open(out, 'wb') as f:
+            f.write(get(CHARACTER_URL))
+    glb_to_json(out, final)
+    print('character', final)
 
 
 if __name__ == '__main__':

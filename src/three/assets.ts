@@ -101,9 +101,62 @@ async function loadSky(name: string, manager: THREE.LoadingManager): Promise<THR
   return t;
 }
 
+/**
+ * Models are stored as glTF JSON with the buffer embedded as base64 (the web
+ * host serves no .bin/.glb). Decode it here and hand the loader an in-memory
+ * GLB, so nothing has to fetch a data: URI.
+ */
+function jsonToGlb(json: { buffers?: { uri?: string; byteLength: number }[] }): ArrayBuffer {
+  let bin = new Uint8Array(0);
+  const buf = json.buffers?.[0];
+  if (buf?.uri?.startsWith('data:')) {
+    const b64 = buf.uri.slice(buf.uri.indexOf(',') + 1);
+    const raw = atob(b64);
+    bin = new Uint8Array(raw.length);
+    for (let i = 0; i < raw.length; i++) bin[i] = raw.charCodeAt(i);
+    delete buf.uri;
+  }
+  const enc = new TextEncoder().encode(JSON.stringify(json));
+  const jsonLen = (enc.length + 3) & ~3;
+  const binLen = (bin.length + 3) & ~3;
+  const total = 12 + 8 + jsonLen + (bin.length ? 8 + binLen : 0);
+  const out = new ArrayBuffer(total);
+  const dv = new DataView(out);
+  const u8 = new Uint8Array(out);
+  dv.setUint32(0, 0x46546c67, true); // 'glTF'
+  dv.setUint32(4, 2, true);
+  dv.setUint32(8, total, true);
+  dv.setUint32(12, jsonLen, true);
+  dv.setUint32(16, 0x4e4f534a, true); // JSON
+  u8.set(enc, 20);
+  for (let i = 20 + enc.length; i < 20 + jsonLen; i++) u8[i] = 0x20;
+  if (bin.length) {
+    const o = 20 + jsonLen;
+    dv.setUint32(o, binLen, true);
+    dv.setUint32(o + 4, 0x004e4942, true); // BIN
+    u8.set(bin, o + 8);
+  }
+  return out;
+}
+
 function loadGltf(url: string, manager: THREE.LoadingManager): Promise<GLTF | undefined> {
   return new Promise((resolve) => {
-    new GLTFLoader(manager).load(url, (g) => resolve(g), undefined, () => resolve(undefined));
+    const fail = () => resolve(undefined);
+    const loader = new THREE.FileLoader(manager);
+    loader.load(
+      url,
+      (text) => {
+        try {
+          const glb = jsonToGlb(JSON.parse(text as string));
+          const base = url.slice(0, url.lastIndexOf('/') + 1);
+          new GLTFLoader(manager).parse(glb, base, (g) => resolve(g), fail);
+        } catch {
+          fail();
+        }
+      },
+      undefined,
+      fail,
+    );
   });
 }
 
@@ -114,7 +167,7 @@ function loadFbx(url: string, manager: THREE.LoadingManager): Promise<THREE.Grou
 }
 
 async function loadProp(key: PropKey, manager: THREE.LoadingManager): Promise<THREE.Object3D | undefined> {
-  const g = await loadGltf(`${BASE}props/${key}/${key}.gltf`, manager);
+  const g = await loadGltf(`${BASE}props/${key}/${key}.json`, manager);
   if (!g) return undefined;
   g.scene.traverse((o) => {
     if (o instanceof THREE.Mesh) {
@@ -148,7 +201,7 @@ async function loadCharacter(manager: THREE.LoadingManager): Promise<CharacterAs
       return { scene: base, clips, scale: 0.01 };
     }
   }
-  const g = await loadGltf(`${BASE}character/xbot.glb`, manager);
+  const g = await loadGltf(`${BASE}character/xbot.json`, manager);
   if (!g) return undefined;
   const clips: Record<string, THREE.AnimationClip> = {};
   for (const c of g.animations) clips[c.name] = c;

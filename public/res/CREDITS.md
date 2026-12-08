@@ -14,5 +14,5 @@ They were downloaded and shrunk for the web by `scripts/fetch_assets.py`.
   wooden_axe, painted_wooden_bench, utility_box_01, medical_box, tree_stump_01,
   old_military_crate
 
-`character/xbot.glb` is the Mixamo mannequin from the three.js examples. It is a
+`character/xbot.json` is the Mixamo mannequin from the three.js examples. It is a
 stand-in until our own Mixamo character and animations are added under `mixamo/`.

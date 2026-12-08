@@ -460,11 +460,13 @@ export class Hud {
     go.textContent = t('ui.start');
     go.onclick = () => {
       wrap.classList.add('out');
+      this.root.classList.remove('in-intro');
       setTimeout(() => this.closeModal(), 700);
       onStart();
     };
     wrap.querySelector('.intro-text')!.append(go);
     this.closeModal();
+    this.root.classList.add('in-intro');
     this.modalEl = wrap;
     this.root.append(wrap);
     this.cb.setBlocked(true);
