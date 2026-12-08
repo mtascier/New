@@ -1,5 +1,4 @@
 import { t } from '../core/i18n';
-import { paintItemIcon } from '../art/paint';
 import { ITEM_ORDER, CONSUMABLE, RECIPES, STRUCTURE_ORDER, type ItemId, type StructureKind } from '../data/items';
 import { dayOf, hasItems, hourOf, type GameState, type WeatherKind } from '../sim/state';
 import type { OfflineSummary } from '../sim/sim';
@@ -11,7 +10,7 @@ const ICONS = {
   health: '<path d="M3 12h4l2-5 4 10 2-5h6"/>',
   bag: '<path d="M5 9h14l-1 11H6z"/><path d="M9 9V7a3 3 0 0 1 6 0v2"/>',
   build: '<path d="M14 4l6 6-3 3-6-6z"/><path d="M11 7L4 17l3 3 10-7"/>',
-  menu: '<path d="M4 7h16M4 12h16M4 17h16"/>',
+  menu: '<path d="M4 8h16M4 16h16"/>',
   clear: '<circle cx="12" cy="12" r="4"/><path d="M12 3v2M12 19v2M3 12h2M19 12h2M5.6 5.6l1.4 1.4M17 17l1.4 1.4M5.6 18.4L7 17M17 7l1.4-1.4"/>',
   cloudy: '<path d="M7 18h10a4 4 0 0 0 0-8 6 6 0 0 0-11.5 2A3 3 0 0 0 7 18z"/>',
   rain: '<path d="M7 15h10a4 4 0 0 0 0-8 6 6 0 0 0-11.5 2A3 3 0 0 0 7 15z"/><path d="M9 18l-1 2M13 18l-1 2M17 18l-1 2"/>',
@@ -24,11 +23,25 @@ export function svg(name: keyof typeof ICONS, color = 'currentColor'): string {
 const NEED_COLORS = { water: 'var(--water)', food: 'var(--food)', warmth: 'var(--warmth)', health: 'var(--health)' };
 type NeedKey = keyof typeof NEED_COLORS;
 
+/** Monochrome line icons for items, drawn as SVG. */
+const ITEM_SVG: Record<string, string> = {
+  water: '<path d="M10 3h4v3l2 2v12a1 1 0 0 1-1 1H9a1 1 0 0 1-1-1V8l2-2z"/><path d="M8 12h8"/>',
+  dirty_water: '<path d="M10 3h4v3l2 2v12a1 1 0 0 1-1 1H9a1 1 0 0 1-1-1V8l2-2z"/><path d="M8 13c1.5-1 2.5 1 4 0s2.5 1 4 0"/><circle cx="11" cy="17" r=".6"/><circle cx="13.5" cy="16" r=".6"/>',
+  canned: '<ellipse cx="12" cy="6" rx="5" ry="2"/><path d="M7 6v12c0 1.1 2.2 2 5 2s5-.9 5-2V6"/><path d="M7 10c0 1.1 2.2 2 5 2s5-.9 5-2"/>',
+  snack: '<path d="M6 5l12 1-1 13-11 0z"/><path d="M6 5l-1-2M18 6l1-2M9 10h6M9 13h5"/>',
+  medkit: '<rect x="4" y="7" width="16" height="12" rx="1.5"/><path d="M9 7V5h6v2M12 10v6M9 13h6"/>',
+  pills: '<rect x="8" y="6" width="8" height="14" rx="1.5"/><path d="M7 3h10v3H7zM8 11h8"/>',
+  wood: '<circle cx="7" cy="16" r="3"/><circle cx="17" cy="16" r="3"/><circle cx="12" cy="8" r="3"/><circle cx="7" cy="16" r="1"/><circle cx="17" cy="16" r="1"/><circle cx="12" cy="8" r="1"/>',
+  cloth: '<path d="M4 7c3-2 13-2 16 0l-2 12c-3-1.5-9-1.5-12 0z"/><path d="M8 7l-1 11M16 7l1 11"/>',
+  scrap: '<path d="M4 15l5-9 6 2 5 9-8 3z"/><path d="M9 6l3 7 8 4M12 13l-8 2"/>',
+};
 const iconCache = new Map<string, string>();
 export function itemIcon(id: string): string {
   let url = iconCache.get(id);
   if (!url) {
-    url = paintItemIcon(id);
+    const body = ITEM_SVG[id] ?? '<circle cx="12" cy="12" r="6"/>';
+    const svgStr = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#d9d5c9" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round">${body}</svg>`;
+    url = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svgStr)}`;
     iconCache.set(id, url);
   }
   return url;
@@ -39,6 +52,8 @@ export interface HudCallbacks {
   build(kind: StructureKind): void;
   newWorld(): void;
   toggleLang(): void;
+  toggleSound(): void;
+  isMuted(): boolean;
   /** Called when a modal or panel opens/closes so the game can ignore taps. */
   setBlocked(blocked: boolean): void;
 }
@@ -271,7 +286,10 @@ export class Hud {
         this.closePanel();
         this.confirm(t('ui.confirmReset'), () => this.cb.newWorld());
       };
-      p.append(lang, reset);
+      const snd = el('button', 'btn block');
+      snd.textContent = this.cb.isMuted() ? t('ui.soundOff') : t('ui.soundOn');
+      snd.onclick = () => this.cb.toggleSound();
+      p.append(lang, snd, reset);
     }
   }
 

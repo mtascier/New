@@ -6,6 +6,7 @@ const SETTINGS_KEY = 'crisisworld.settings.v1';
 
 export interface Settings {
   lang?: Lang;
+  muted?: boolean;
 }
 
 export function loadGame(): GameState | null {

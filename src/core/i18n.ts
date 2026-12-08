@@ -57,6 +57,9 @@ const tr: Record<string, string> = {
   'ui.language': 'Language: English',
   'ui.newWorld': 'Yeni dünya',
   'ui.confirmReset': 'Bu dünya tamamen silinecek. Emin misin?',
+  'ui.soundOn': 'Ses: açık',
+  'ui.soundOff': 'Ses: kapalı',
+  'ui.loading': 'Dünya kuruluyor…',
   'ui.yes': 'Evet',
   'ui.no': 'Vazgeç',
   'ui.continue': 'Devam',
@@ -92,7 +95,7 @@ const tr: Record<string, string> = {
   'toast.hungry': 'Acıktım.',
 
   'intro.crisis': 'Fabrikada patlama oldu. {town} karantinada, yollar kapalı.',
-  'intro.hint': 'Yürümek için dokun · Aramak için bir şeye dokun',
+  'intro.hint': 'Dokun: yürü / ara · Sürükle: kamerayı çevir · İki parmak: yakınlaş',
 
   'offline.title': 'Sen yokken',
   'offline.hours': '{n} saat geçti',
@@ -158,6 +161,9 @@ const en: Record<string, string> = {
   'ui.language': 'Dil: Türkçe',
   'ui.newWorld': 'New world',
   'ui.confirmReset': 'This world will be erased for good. Are you sure?',
+  'ui.soundOn': 'Sound: on',
+  'ui.soundOff': 'Sound: off',
+  'ui.loading': 'Building the world…',
   'ui.yes': 'Yes',
   'ui.no': 'Cancel',
   'ui.continue': 'Continue',
@@ -193,7 +199,7 @@ const en: Record<string, string> = {
   'toast.hungry': "I'm hungry.",
 
   'intro.crisis': 'An explosion at the plant. {town} is under quarantine, roads are sealed.',
-  'intro.hint': 'Tap to walk · Tap something to search it',
+  'intro.hint': 'Tap: walk / search · Drag: turn camera · Pinch or wheel: zoom · WASD on desktop',
 
   'offline.title': 'While you were away',
   'offline.hours': '{n} hours passed',
