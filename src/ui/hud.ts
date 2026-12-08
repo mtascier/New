@@ -76,6 +76,13 @@ export class Hud {
   private ctxEl: HTMLElement | null = null;
   private modalEl: HTMLElement | null = null;
   private state: GameState | null = null;
+  private objEl!: HTMLElement;
+  private arrowEl!: HTMLElement;
+  private stickEl!: HTMLElement;
+  private knobEl!: HTMLElement;
+  private hintEl!: HTMLElement;
+  private buildBtn!: HTMLElement;
+  private lastObjective: { title: string; hint: string; progress: [number, number] | null } | null = null;
 
   constructor(root: HTMLElement, cb: HudCallbacks) {
     this.root = root;
@@ -86,9 +93,11 @@ export class Hud {
   private build(): void {
     this.root.innerHTML = '';
     const top = el('div', 'hud-top');
+    const left = el('div', 'hud-left');
     this.clockEl = el('div', 'clock');
     const menuBtn = iconButton(svg('menu'), () => this.toggle('menu'));
-    top.append(this.clockEl, menuBtn);
+    this.objEl = el('div', 'objective');
+    this.objEl.style.display = 'none';
 
     const bottom = el('div', 'hud-bottom');
     const needs = el('div', 'needs');
@@ -104,17 +113,85 @@ export class Hud {
       needs.append(wrap);
       this.needEls.set(k, { wrap, bar });
     }
+    left.append(this.clockEl, needs, this.objEl);
+    top.append(left, menuBtn);
     const row = el('div', 'actions-row');
-    row.append(
-      iconButton(svg('build'), () => this.toggle('build'), t('ui.build')),
-      iconButton(svg('bag'), () => this.toggle('inventory'), t('ui.inventory')),
-    );
-    bottom.append(needs, row);
+    this.buildBtn = iconButton(svg('build'), () => this.toggle('build'), t('ui.build'));
+    row.append(this.buildBtn, iconButton(svg('bag'), () => this.toggle('inventory'), t('ui.inventory')));
+    bottom.append(row);
 
     this.toastsEl = el('div', 'toasts');
     this.progressEl = el('div', 'progress');
     this.progressEl.style.display = 'none';
-    this.root.append(top, bottom, this.toastsEl, this.progressEl);
+
+    // Overlays drawn by the game each frame; never catch touches.
+    this.arrowEl = el('div', 'edge-arrow overlay');
+    this.arrowEl.innerHTML = '<svg viewBox="0 0 24 24"><path d="M5 12h12M12 6l6 6-6 6"/></svg>';
+    this.stickEl = el('div', 'stick overlay');
+    this.knobEl = el('div', 'knob');
+    this.stickEl.append(this.knobEl);
+    this.hintEl = el('div', 'ctrl-hint overlay');
+    this.hintEl.innerHTML = `
+      <div class="zone left"><div class="thumb"></div><span>${t('ctrl.move')}</span></div>
+      <div class="zone right"><div class="swipe"></div><span>${t('ctrl.look')}</span></div>`;
+    this.hintEl.style.display = 'none';
+    this.root.append(top, bottom, this.toastsEl, this.progressEl, this.arrowEl, this.stickEl, this.hintEl);
+    if (this.lastObjective) {
+      const o = this.lastObjective;
+      this.lastObjective = null;
+      this.objective(o.title, o.hint, o.progress);
+    }
+  }
+
+  // --- Goals & on-screen guidance ------------------------------------------
+
+  /** The single current goal: one line, a short hint, an optional count. Null hides it. */
+  objective(title: string | null, hint = '', progress: [number, number] | null = null): void {
+    if (title === null) {
+      this.objEl.style.display = 'none';
+      this.lastObjective = null;
+      return;
+    }
+    const prev = this.lastObjective;
+    if (prev && prev.title === title && prev.hint === hint && prev.progress?.[0] === progress?.[0]) return;
+    this.lastObjective = { title, hint, progress };
+    this.objEl.style.display = 'block';
+    this.objEl.innerHTML =
+      `<div class="obj-title"><i></i>${esc(title)}${progress ? ` <span class="obj-n">${progress[0]}/${progress[1]}</span>` : ''}</div>` +
+      (hint ? `<div class="obj-hint">${esc(hint)}</div>` : '');
+    if (!prev || prev.title !== title) {
+      this.objEl.classList.remove('new');
+      void this.objEl.offsetWidth;
+      this.objEl.classList.add('new');
+    }
+  }
+
+  objectiveDone(): void {
+    const tEl = el('div', 'toast done');
+    tEl.innerHTML = `<svg class="i" viewBox="0 0 24 24" width="18" height="18"><path d="M5 12l5 5 9-10"/></svg>${esc(t('obj.done'))}`;
+    this.pushToast(tEl);
+  }
+
+  /** Screen-edge arrow toward an off-screen goal. */
+  arrow(show: boolean, x = 0, y = 0, angle = 0): void {
+    this.arrowEl.style.display = show ? 'grid' : 'none';
+    if (show) this.arrowEl.style.transform = `translate(${x - 22}px, ${y - 22}px) rotate(${angle}rad)`;
+  }
+
+  /** Virtual joystick at (x, y) with knob offset (kx, ky) in pixels. */
+  stick(show: boolean, x = 0, y = 0, kx = 0, ky = 0): void {
+    this.stickEl.style.display = show ? 'block' : 'none';
+    if (!show) return;
+    this.stickEl.style.transform = `translate(${x - 60}px, ${y - 60}px)`;
+    this.knobEl.style.transform = `translate(${kx}px, ${ky}px)`;
+  }
+
+  controlsHint(show: boolean): void {
+    this.hintEl.style.display = show ? 'flex' : 'none';
+  }
+
+  highlightBuild(on: boolean): void {
+    this.buildBtn.classList.toggle('glow', on);
   }
 
   /** Rebuild after a language change. */

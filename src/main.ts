@@ -5,7 +5,10 @@ import { App } from './app';
 
 setLang(loadSettings().lang ?? detectLang());
 const loading = document.getElementById('loading');
-if (loading) loading.textContent = t('ui.loading');
+if (loading) {
+  loading.innerHTML = '<div style="text-align:center"><div class="loading-label"></div><div class="loading-bar"><i></i></div></div>';
+  loading.querySelector('.loading-label')!.textContent = t('ui.loading');
+}
 
 // Let the loading screen paint before the world is built.
 requestAnimationFrame(() =>

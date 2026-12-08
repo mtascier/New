@@ -44,6 +44,18 @@ export interface GameState {
   structures: Structure[];
   nextStructureId: number;
   dead: boolean;
+  /** First-hours goals; absent in saves from before the tutorial existed. */
+  tutorial?: Tutorial;
+}
+
+export interface Tutorial {
+  step: number;
+  /** One-off things the player did (filled, boiled, ...). */
+  flags: string[];
+  startX: number;
+  startY: number;
+  /** Day on which the "survive the night" goal began. */
+  nightDay?: number;
 }
 
 export const START_MINUTE = 8 * 60;

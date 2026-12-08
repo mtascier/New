@@ -5,7 +5,7 @@ const mat = (color: string, roughness = 0.9, extra: THREE.MeshStandardMaterialPa
   new THREE.MeshStandardMaterial({ color, roughness, ...extra });
 
 /** Player-built structures, modelled from primitives. Origin = tile footprint center on the ground. */
-export function makeStructure(kind: StructureKind, seed: number): THREE.Group {
+export function makeStructure(kind: StructureKind, seed: number, firePit?: THREE.Object3D): THREE.Group {
   const g = new THREE.Group();
   let s = seed >>> 0;
   const rnd = () => {
@@ -15,7 +15,16 @@ export function makeStructure(kind: StructureKind, seed: number): THREE.Group {
 
   if (kind === 'campfire') {
     const stone = mat('#5b5853', 1);
-    for (let i = 0; i < 9; i++) {
+    if (firePit) {
+      // Photo-scanned stone ring, fitted to about 1.3 m across.
+      const pit = firePit.clone();
+      const box = new THREE.Box3().setFromObject(pit);
+      const w = Math.max(box.max.x - box.min.x, box.max.z - box.min.z);
+      if (w > 0.01) pit.scale.setScalar(1.3 / w);
+      pit.rotation.y = rnd() * Math.PI * 2;
+      g.add(pit);
+    }
+    for (let i = 0; i < (firePit ? 0 : 9); i++) {
       const a = (i / 9) * Math.PI * 2;
       const m = new THREE.Mesh(new THREE.DodecahedronGeometry(0.16 + rnd() * 0.06, 0), stone);
       m.position.set(Math.cos(a) * 0.55, 0.08, Math.sin(a) * 0.55);

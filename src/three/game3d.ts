@@ -8,7 +8,9 @@ import { findPath } from '../world/path';
 import { rollLoot, tick, TIME_SCALE, type Env, type SimEvent } from '../sim/sim';
 import { addItems, hourOf, removeItems, type GameState, type Structure } from '../sim/state';
 import { buildWorld, TM, type BuiltWorld } from './builder';
-import { Character, type Pose } from './character';
+import { AnimatedCharacter, ProceduralCharacter, type Avatar, type Pose } from './character';
+import { loadAssets, setAssetAnisotropy, type Assets } from './assets';
+import { advance, canAfford, currentObjective, progressOf, setFlag, targetOf, type ObjectiveId } from '../sim/objectives';
 import { Fire, Rain, SmokeColumn, SpriteParticles } from './effects';
 import { Post } from './post';
 import { makeStructure } from './structures';
@@ -55,7 +57,12 @@ export class Game3D {
   private built: BuiltWorld | null = null;
   private pickables: THREE.Object3D[] = [];
 
-  readonly character = new Character();
+  character: Avatar = new ProceduralCharacter();
+  private assets: Assets | undefined;
+  private sky: THREE.Mesh | null = null;
+  /** The photo sky lights the scene more softly than the studio fallback. */
+  private envBoost = 1;
+  private coarse: boolean;
   private pos = new THREE.Vector3();
   private yawChar = 0;
   private path: Pt[] = [];
@@ -87,10 +94,20 @@ export class Game3D {
   private introT = 0;
 
   // Input.
-  private pointers = new Map<number, { x: number; y: number; sx: number; sy: number; t: number }>();
-  private dragging = false;
+  private pointers = new Map<number, PointerInfo>();
   private pinchDist = 0;
   private keys = new Set<string>();
+  /** Virtual joystick output, -1..1 on each axis (screen space). */
+  private stickVec = new THREE.Vector2();
+  private movedOnce = false;
+
+  // Goals.
+  private objective: ObjectiveId | null = null;
+  private objTarget: Pt | null = null;
+  private objTimer = 0;
+  private freeUntil = 0;
+  private beacon: THREE.Group;
+  private beaconMat: THREE.ShaderMaterial;
 
   private hudTimer = 0;
   private saveTimer = 0;
@@ -103,6 +120,7 @@ export class Game3D {
   constructor(container: HTMLElement, app: App) {
     this.app = app;
     const coarse = window.matchMedia?.('(pointer: coarse)').matches ?? false;
+    this.coarse = coarse;
     this.lowEnd = coarse && ((navigator.hardwareConcurrency ?? 4) <= 4 || window.devicePixelRatio > 2.5);
 
     this.renderer = new THREE.WebGLRenderer({ antialias: !this.lowEnd, powerPreference: 'high-performance' });
@@ -161,6 +179,30 @@ export class Game3D {
     this.destRing.renderOrder = 4;
     this.scene.add(this.destRing);
 
+    // Goal beacon: a soft column of light over where to go next.
+    this.beaconMat = new THREE.ShaderMaterial({
+      uniforms: { uTime: { value: 0 }, uColor: { value: new THREE.Color(0xd9b46a) }, uAlpha: { value: 0 } },
+      vertexShader: 'varying vec2 vUv; void main(){ vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position,1.0); }',
+      fragmentShader: `varying vec2 vUv; uniform float uTime; uniform vec3 uColor; uniform float uAlpha;
+        void main(){
+          float fade = pow(1.0 - vUv.y, 2.2);
+          float edge = 1.0 - abs(vUv.x * 2.0 - 1.0);
+          float band = 0.75 + 0.25 * sin(vUv.y * 40.0 - uTime * 3.0);
+          gl_FragColor = vec4(uColor, fade * band * uAlpha * (0.55 + 0.45 * edge));
+        }`,
+      transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, side: THREE.DoubleSide, fog: false,
+    });
+    this.beacon = new THREE.Group();
+    const beam = new THREE.Mesh(new THREE.CylinderGeometry(0.55, 0.55, 26, 20, 1, true).translate(0, 13, 0), this.beaconMat);
+    const bring = new THREE.Mesh(new THREE.RingGeometry(0.75, 0.95, 48).rotateX(-Math.PI / 2),
+      new THREE.MeshBasicMaterial({ color: 0xd9b46a, transparent: true, opacity: 0.8, depthWrite: false, fog: false }));
+    bring.position.y = 0.05;
+    bring.name = 'ring';
+    this.beacon.add(beam, bring);
+    this.beacon.renderOrder = 5;
+    this.beacon.visible = false;
+    this.scene.add(this.beacon);
+
     this.post = new Post(this.renderer, this.scene, this.camera, this.lowEnd);
     this.onResize();
     window.addEventListener('resize', () => this.onResize());
@@ -170,10 +212,36 @@ export class Game3D {
 
   // ------------------------------------------------------------------ setup
 
+  /** Loads photo textures, skies, props and the character. Never rejects. */
+  async init(onProgress: (f: number) => void): Promise<void> {
+    setAssetAnisotropy(this.renderer.capabilities.getMaxAnisotropy());
+    const a = await loadAssets(onProgress);
+    this.assets = a;
+    if (Object.keys(a.pbr).length) this.tx = makeTextures(1, a.pbr);
+    if (a.sky.day) {
+      const pmrem = new THREE.PMREMGenerator(this.renderer);
+      this.scene.environment = pmrem.fromEquirectangular(a.sky.day).texture;
+      this.envBoost = 2.2;
+      pmrem.dispose();
+      this.sky = makeSkyDome(a.sky.day, a.sky.night ?? a.sky.day);
+      this.scene.add(this.sky);
+    }
+    if (a.character) {
+      try {
+        const c = new AnimatedCharacter(a.character);
+        this.scene.remove(this.character.root);
+        this.character = c;
+        this.scene.add(c.root);
+      } catch (e) {
+        console.warn('character', e);
+      }
+    }
+  }
+
   load(world: World, state: GameState, playIntro: boolean): void {
     this.dispose();
     this.world = world;
-    this.built = buildWorld(world, this.tx);
+    this.built = buildWorld(world, this.tx, this.assets);
     this.scene.add(this.built.group);
     this.pickables = [...this.built.pickables, ...this.built.group.children.filter((o) => o instanceof THREE.InstancedMesh)];
 
@@ -209,6 +277,10 @@ export class Game3D {
     this.introActive = playIntro;
     this.intro = playIntro ? 1 : 0;
     this.introT = 0;
+    this.objective = null;
+    this.objTarget = null;
+    this.objTimer = 99;
+    this.movedOnce = false;
   }
 
   /** Called when the player presses Start: fly down from the opening shot. */
@@ -293,13 +365,21 @@ export class Game3D {
 
   private bindInput(el: HTMLCanvasElement): void {
     el.style.touchAction = 'none';
+    const STICK_R = 50;
     el.addEventListener('pointerdown', (e) => {
       el.setPointerCapture(e.pointerId);
-      this.pointers.set(e.pointerId, { x: e.clientX, y: e.clientY, sx: e.clientX, sy: e.clientY, t: performance.now() });
-      if (this.pointers.size === 2) {
-        const [a, b] = [...this.pointers.values()];
-        this.pinchDist = Math.hypot(a.x - b.x, a.y - b.y);
-        this.dragging = true;
+      const touch = e.pointerType !== 'mouse';
+      // Touch on the lower left is the thumbstick; anywhere else drags the camera.
+      const stickZone = touch && e.clientX < window.innerWidth * 0.45 && e.clientY > window.innerHeight * 0.3;
+      const hasStick = [...this.pointers.values()].some((p) => p.role === 'stick' || p.zone === 'stick');
+      this.pointers.set(e.pointerId, {
+        x: e.clientX, y: e.clientY, sx: e.clientX, sy: e.clientY, t: performance.now(),
+        zone: stickZone && !hasStick ? 'stick' : 'look', role: 'pending',
+      });
+      const looks = [...this.pointers.values()].filter((p) => p.zone === 'look');
+      if (looks.length === 2) {
+        this.pinchDist = Math.hypot(looks[0].x - looks[1].x, looks[0].y - looks[1].y);
+        for (const p of looks) p.role = 'pinch';
       }
     });
     el.addEventListener('pointermove', (e) => {
@@ -309,40 +389,54 @@ export class Game3D {
       const dy = e.clientY - p.y;
       p.x = e.clientX;
       p.y = e.clientY;
-      if (this.pointers.size === 2) {
-        const [a, b] = [...this.pointers.values()];
-        const d = Math.hypot(a.x - b.x, a.y - b.y);
-        if (this.pinchDist > 0) this.dist = THREE.MathUtils.clamp(this.dist * (this.pinchDist / d), 7, 32);
-        this.pinchDist = d;
+      if (p.role === 'pinch') {
+        const looks = [...this.pointers.values()].filter((q) => q.role === 'pinch');
+        if (looks.length === 2) {
+          const d = Math.hypot(looks[0].x - looks[1].x, looks[0].y - looks[1].y);
+          if (this.pinchDist > 0) this.dist = THREE.MathUtils.clamp(this.dist * (this.pinchDist / d), 7, 32);
+          this.pinchDist = d;
+        }
         return;
       }
-      if (!this.dragging && Math.hypot(e.clientX - p.sx, e.clientY - p.sy) > 9) this.dragging = true;
-      if (this.dragging) {
+      if (p.role === 'pending' && Math.hypot(e.clientX - p.sx, e.clientY - p.sy) > 9) p.role = p.zone;
+      if (p.role === 'stick') {
+        let vx = e.clientX - p.sx;
+        let vy = e.clientY - p.sy;
+        const l = Math.hypot(vx, vy);
+        if (l > STICK_R) {
+          vx *= STICK_R / l;
+          vy *= STICK_R / l;
+        }
+        this.stickVec.set(vx / STICK_R, vy / STICK_R);
+        this.app.hud.stick(true, p.sx, p.sy, vx * 0.72, vy * 0.72);
+      } else if (p.role === 'look') {
         this.yaw -= dx * 0.006;
         this.pitch = THREE.MathUtils.clamp(this.pitch + dy * 0.004, 0.5, 1.32);
       }
     });
-    const up = (e: PointerEvent) => {
+    const end = (e: PointerEvent, canTap: boolean) => {
       const p = this.pointers.get(e.pointerId);
       this.pointers.delete(e.pointerId);
       if (!p) return;
-      const wasDrag = this.dragging;
-      if (this.pointers.size === 0) this.dragging = false;
-      if (!wasDrag && performance.now() - p.t < 600) this.onTap(e.clientX, e.clientY);
-      this.pinchDist = 0;
+      if (p.zone === 'stick') {
+        this.stickVec.set(0, 0);
+        this.app.hud.stick(false);
+      }
+      if (p.role === 'pinch') this.pinchDist = 0;
+      if (canTap && p.role === 'pending' && performance.now() - p.t < 600) this.onTap(e.clientX, e.clientY);
     };
-    el.addEventListener('pointerup', up);
-    el.addEventListener('pointercancel', (e) => {
-      this.pointers.delete(e.pointerId);
-      if (this.pointers.size === 0) this.dragging = false;
-    });
+    el.addEventListener('pointerup', (e) => end(e, true));
+    el.addEventListener('pointercancel', (e) => end(e, false));
     el.addEventListener('wheel', (e) => {
       e.preventDefault();
       this.dist = THREE.MathUtils.clamp(this.dist * (1 + Math.sign(e.deltaY) * 0.1), 7, 32);
     }, { passive: false });
     window.addEventListener('keydown', (e) => this.keys.add(e.key.toLowerCase()));
     window.addEventListener('keyup', (e) => this.keys.delete(e.key.toLowerCase()));
-    window.addEventListener('blur', () => this.keys.clear());
+    window.addEventListener('blur', () => {
+      this.keys.clear();
+      this.stickVec.set(0, 0);
+    });
   }
 
   private raycaster = new THREE.Raycaster();
@@ -409,6 +503,7 @@ export class Game3D {
       this.goNear({ x: tx, y: ty, w: 1, h: 1 }, () =>
         this.startAction('act.fill', 1500, 10, 'search', () => {
           addItems(this.state, { dirty_water: 2 });
+          setFlag(this.state, 'filled');
           hud.toastItems({ dirty_water: 2 });
         }),
       );
@@ -523,6 +618,7 @@ export class Game3D {
             this.startAction('act.boil', 1700, 15, 'search', () => {
               if (removeItems(state, { dirty_water: k })) {
                 addItems(state, { water: k });
+                setFlag(state, 'boiled');
                 hud.toastItems({ water: k });
               }
             });
@@ -596,7 +692,7 @@ export class Game3D {
 
   private addStructureView(s: Structure): void {
     const n = STRUCT_SIZE[s.kind];
-    const group = makeStructure(s.kind, s.x * 131 + s.y * 17);
+    const group = makeStructure(s.kind, s.x * 131 + s.y * 17, this.assets?.props.stone_fire_pit);
     const cx = (s.x + n / 2) * TM;
     const cz = (s.y + n / 2) * TM;
     const tt = this.world.tiles[s.y * this.world.w + s.x];
@@ -640,14 +736,20 @@ export class Game3D {
           if (!state.dead) a.done();
         }
       } else {
-        if (this.moveKeys(dt) || this.movePath(dt)) pose = 'walk';
+        const moved = this.moveInput(dt) || (this.movePath(dt) ? this.walkSpeed() : 0);
+        if (moved) {
+          pose = moved < 2.2 ? 'walk' : 'run';
+          this.moveSpeed = moved;
+          this.movedOnce = true;
+        }
         this.handle(tick(state, dt * TIME_SCALE, this.env()));
       }
     }
-    const speed = state.profile.profession === 'courier' ? 3.8 : 3.2;
     this.character.root.position.copy(this.pos);
     this.character.root.rotation.y = rotateTowards(this.character.root.rotation.y, this.yawChar, dt * 10);
-    this.character.update(dt, pose, speed / 3.2);
+    this.character.update(dt, pose, this.moveSpeed);
+    if (this.sky) this.sky.position.copy(this.camera.position);
+    this.updateObjectives(dt);
 
     this.updateLighting(dt);
     this.updateEffects(dt);
@@ -729,15 +831,32 @@ export class Game3D {
     return true;
   }
 
-  private moveKeys(dt: number): boolean {
+  private moveSpeed = 0;
+
+  /** Thumbstick or keyboard. Returns the speed moved (m/s), 0 when idle. */
+  private moveInput(dt: number): number {
     const k = this.keys;
     let fx = 0;
     let fz = 0;
+    let speed = this.walkSpeed();
     if (k.has('w') || k.has('arrowup')) fz -= 1;
     if (k.has('s') || k.has('arrowdown')) fz += 1;
     if (k.has('a') || k.has('arrowleft')) fx -= 1;
     if (k.has('d') || k.has('arrowright')) fx += 1;
-    if (!fx && !fz) return false;
+    if (k.has('shift')) speed = 1.6;
+    const sl = this.stickVec.length();
+    if (!fx && !fz && sl > 0.18) {
+      fx = this.stickVec.x;
+      fz = this.stickVec.y;
+      // Light push walks, full push runs.
+      speed = sl < 0.7 ? 1.6 : this.walkSpeed();
+    }
+    if (!fx && !fz) return 0;
+    this.moveDir(dt, fx, fz, speed);
+    return speed;
+  }
+
+  private moveDir(dt: number, fx: number, fz: number, speed: number): void {
     this.path = [];
     this.onArrive = null;
     // Camera-relative directions.
@@ -749,7 +868,7 @@ export class Game3D {
     dx /= l;
     dz /= l;
     this.yawChar = Math.atan2(dx, dz);
-    const step = this.walkSpeed() * dt;
+    const step = speed * dt;
     const r = 0.35;
     const freeAt = (x: number, z: number) =>
       !this.isBlocked(Math.floor((x + Math.sign(dx) * r) / TM), Math.floor(z / TM)) &&
@@ -762,7 +881,78 @@ export class Game3D {
     } else if (freeAt(nx, this.pos.z)) this.pos.x = nx;
     else if (freeAt(this.pos.x, nz)) this.pos.z = nz;
     this.syncTile();
-    return true;
+  }
+
+  // ------------------------------------------------------------------ goals
+
+  private updateObjectives(dt: number): void {
+    const hud = this.app.hud;
+    const state = this.state;
+    const blocked = this.introActive || hud.hasModal() || state.dead;
+    this.objTimer += dt;
+    if (this.objTimer > 0.4 && !blocked) {
+      this.objTimer = 0;
+      const done = advance(state, this.world);
+      if (done.length) {
+        hud.objectiveDone();
+        this.app.save();
+      }
+      const id = currentObjective(state);
+      if (id === null && this.objective !== null) this.freeUntil = this.time + 7;
+      this.objective = id;
+      if (id) {
+        const hintKey = id === 'move' ? (this.coarse ? 'obj.moveHint.touch' : 'obj.moveHint.mouse') : `obj.${id}Hint`;
+        hud.objective(t(`obj.${id}`), t(hintKey), progressOf(id, state));
+        this.objTarget = targetOf(id, state, this.world, this.playerTile());
+      } else {
+        hud.objective(this.time < this.freeUntil ? t('obj.free') : null);
+        this.objTarget = null;
+      }
+      hud.highlightBuild(
+        (id === 'campfire' && canAfford(state, RECIPES.campfire)) || (id === 'shelter' && canAfford(state, RECIPES.shelter)),
+      );
+    }
+    hud.controlsHint(!blocked && this.coarse && this.objective === 'move' && !this.movedOnce);
+
+    // Beacon in the world, arrow at the screen edge when it is out of view.
+    const tgt = this.objTarget;
+    const p = this.playerTile();
+    const far = tgt ? Math.hypot(tgt.x - p.x, tgt.y - p.y) > 1.5 : false;
+    const show = !!tgt && far && !blocked;
+    this.beaconMat.uniforms.uTime.value = this.time;
+    const a = this.beaconMat.uniforms.uAlpha;
+    a.value += ((show ? 1 : 0) - a.value) * Math.min(1, dt * 4);
+    this.beacon.visible = a.value > 0.02;
+    if (!tgt || !show) {
+      hud.arrow(false);
+      return;
+    }
+    const tt = this.world.tiles[tgt.y * this.world.w + tgt.x];
+    const wp = new THREE.Vector3((tgt.x + 0.5) * TM, tt === T.SIDEWALK ? 0.15 : tt === T.WATER ? -0.4 : 0, (tgt.y + 0.5) * TM);
+    this.beacon.position.copy(wp);
+    const ring = this.beacon.getObjectByName('ring')!;
+    ring.scale.setScalar(1 + 0.15 * Math.sin(this.time * 3));
+    const v = wp.clone().add(new THREE.Vector3(0, 1, 0)).project(this.camera);
+    const W = window.innerWidth;
+    const H = window.innerHeight;
+    const behind = v.z > 1;
+    const onScreen = !behind && Math.abs(v.x) < 0.88 && Math.abs(v.y) < 0.8;
+    if (onScreen) {
+      hud.arrow(false);
+      return;
+    }
+    let dx = v.x;
+    let dy = -v.y;
+    if (behind) {
+      dx = -dx;
+      dy = -dy;
+    }
+    const ang = Math.atan2(dy * H, dx * W);
+    const m = 46;
+    const cx = W / 2;
+    const cy = H / 2;
+    const k = Math.min((cx - m) / Math.abs(Math.cos(ang) || 1e-6), (cy - m) / Math.abs(Math.sin(ang) || 1e-6));
+    hud.arrow(true, cx + Math.cos(ang) * k, cy + Math.sin(ang) * k, ang);
   }
 
   private syncTile(): void {
@@ -779,7 +969,7 @@ export class Game3D {
     const hour = hourOf(state.time);
     const night = nightFactor(hour);
     const weather = this.app.weather();
-    const overcast = weather === 'rain' ? 0.32 : weather === 'cloudy' ? 0.6 : 1;
+    const overcast = weather === 'rain' ? 0.45 : weather === 'cloudy' ? 0.68 : 1;
     const elev = Math.max(0, Math.sin(((hour - 6) / 12) * Math.PI));
     const dusk = Math.max(0, 1 - Math.abs(hour - 18.5) / 1.6) + Math.max(0, 1 - Math.abs(hour - 6) / 1.4);
 
@@ -803,15 +993,21 @@ export class Game3D {
     this.hemi.intensity = THREE.MathUtils.lerp(0.85 * (0.6 + 0.4 * overcast), 0.3, night);
     this.hemi.color.copy(lerpColor(weather === 'rain' ? '#7d858c' : '#a3abb2', '#3a4a6a', night));
     this.hemi.groundColor.copy(lerpColor('#3b352e', '#0b0c10', night));
-    this.scene.environmentIntensity = THREE.MathUtils.lerp(0.55 * overcast + 0.15, 0.04, night);
+    this.scene.environmentIntensity = THREE.MathUtils.lerp(0.55 * overcast + 0.25, 0.05, night) * this.envBoost;
 
     let fogCol = weather === 'rain' ? lerpColor('#5f666c', '#0a0d12', night) : lerpColor('#8c9297', '#0a0d12', night);
     fogCol = fogCol.lerp(new THREE.Color('#5a4a40'), Math.min(1, dusk) * 0.45 * (1 - night));
     this.fog.color.copy(fogCol);
     this.scene.background = fogCol;
+    if (this.sky) {
+      const u = (this.sky.material as THREE.ShaderMaterial).uniforms;
+      u.uNightK.value = night;
+      u.uFog.value.copy(fogCol);
+      u.uBright.value = (weather === 'rain' ? 0.55 : weather === 'cloudy' ? 0.8 : 1) * (1 - 0.35 * Math.min(1, dusk));
+    }
     const fogTarget = ((weather === 'rain' ? 0.02 : weather === 'cloudy' ? 0.014 : 0.011) + night * 0.01) * (1 - 0.6 * this.intro);
     this.fog.density += (fogTarget - this.fog.density) * Math.min(1, dt);
-    this.renderer.toneMappingExposure = THREE.MathUtils.lerp(1.0, 1.6, night);
+    this.renderer.toneMappingExposure = THREE.MathUtils.lerp(1.12, 1.6, night);
 
     // Practical lights only matter in the dark.
     const flicker = 0.85 + Math.sin(this.time * 9) * 0.07 + Math.sin(this.time * 23) * 0.05;
@@ -928,6 +1124,50 @@ export class Game3D {
       }
     }
   }
+}
+
+interface PointerInfo {
+  x: number;
+  y: number;
+  sx: number;
+  sy: number;
+  t: number;
+  /** Where it started: the thumbstick zone or the camera zone. */
+  zone: 'stick' | 'look';
+  /** What it turned into once it moved. */
+  role: 'pending' | 'stick' | 'look' | 'pinch';
+}
+
+/** Sky sphere blending a day and a night photo sky, tinted toward the fog at the horizon. */
+function makeSkyDome(day: THREE.Texture, night: THREE.Texture): THREE.Mesh {
+  const mat = new THREE.ShaderMaterial({
+    uniforms: {
+      uDay: { value: day },
+      uNight: { value: night },
+      uNightK: { value: 0 },
+      uFog: { value: new THREE.Color() },
+      uBright: { value: 1 },
+    },
+    vertexShader: 'varying vec3 vDir; void main(){ vDir = normalize(position); gl_Position = projectionMatrix * modelViewMatrix * vec4(position,1.0); }',
+    fragmentShader: `varying vec3 vDir; uniform sampler2D uDay; uniform sampler2D uNight; uniform float uNightK; uniform vec3 uFog; uniform float uBright;
+      void main(){
+        vec3 d = normalize(vDir);
+        vec2 uv = vec2(atan(d.z, d.x) / 6.2831853 + 0.5, asin(clamp(d.y, -1.0, 1.0)) / 3.1415926 + 0.5);
+        vec3 dayC = texture2D(uDay, uv).rgb;
+        vec3 nightC = texture2D(uNight, uv).rgb * vec3(0.12, 0.15, 0.24);
+        vec3 c = mix(dayC, nightC, uNightK) * uBright;
+        float h = smoothstep(-0.02, 0.28, d.y);
+        gl_FragColor = vec4(mix(uFog, c, h), 1.0);
+        #include <colorspace_fragment>
+      }`,
+    side: THREE.BackSide,
+    depthWrite: false,
+    fog: false,
+  });
+  const m = new THREE.Mesh(new THREE.SphereGeometry(320, 40, 20), mat);
+  m.renderOrder = -10;
+  m.frustumCulled = false;
+  return m;
 }
 
 function rotateTowards(from: number, to: number, maxStep: number): number {

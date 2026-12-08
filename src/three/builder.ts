@@ -1,10 +1,12 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { Rng, hashStr, mixSeed } from '../core/rng';
-import { T, type Building, type Prop, type World } from '../world/gen';
+import { OWNER_NONE, T, type Building, type Prop, type World } from '../world/gen';
 import { Geo } from './geo';
 import type { FacadeStyle, TextureSet } from './textures';
 import { addCutaway } from './cutaway';
+import type { Assets, PbrKey } from './assets';
+import { PropScatter } from './props';
 
 /** Meters per map tile. */
 export const TM = 2;
@@ -26,7 +28,52 @@ export interface BuiltWorld {
 
 const C = (hex: string) => new THREE.Color(hex);
 
-export function buildWorld(world: World, tx: TextureSet): BuiltWorld {
+/** World-space low-frequency tint so tiled photo textures don't visibly repeat. */
+function addMacroVariation(m: THREE.MeshStandardMaterial, macro: THREE.Texture, strength = 0.35): void {
+  m.onBeforeCompile = (shader) => {
+    shader.uniforms.uMacro = { value: macro };
+    shader.vertexShader = shader.vertexShader
+      .replace('#include <common>', '#include <common>\nvarying vec2 vMacroPos;')
+      .replace('#include <project_vertex>', '#include <project_vertex>\nvMacroPos = (modelMatrix * vec4(transformed, 1.0)).xz;');
+    shader.fragmentShader = shader.fragmentShader
+      .replace('#include <common>', '#include <common>\nvarying vec2 vMacroPos;\nuniform sampler2D uMacro;')
+      .replace(
+        '#include <map_fragment>',
+        `#include <map_fragment>
+        float mv = texture2D(uMacro, vMacroPos / 41.0).r * 0.6 + texture2D(uMacro, vMacroPos / 13.0 + 0.37).g * 0.4;
+        diffuseColor.rgb *= mix(1.0 - ${strength.toFixed(2)}, 1.0 + ${(strength * 0.6).toFixed(2)}, mv);`,
+      );
+  };
+  m.customProgramCacheKey = () => 'macro';
+}
+
+function macroTexture(seed: number): THREE.Texture {
+  const S = 256;
+  const c = document.createElement('canvas');
+  c.width = c.height = S;
+  const g = c.getContext('2d')!;
+  g.fillStyle = '#808080';
+  g.fillRect(0, 0, S, S);
+  const r = new Rng(seed ^ 0x3ac0);
+  for (let i = 0; i < 70; i++) {
+    const x = r.float(0, S);
+    const y = r.float(0, S);
+    const rad = r.float(15, 70);
+    const v = r.chance(0.5) ? 255 : 0;
+    for (const ox of [-S, 0, S]) for (const oy of [-S, 0, S]) {
+      const gr = g.createRadialGradient(x + ox, y + oy, 0, x + ox, y + oy, rad);
+      gr.addColorStop(0, `rgba(${v},${255 - v},${v},0.25)`);
+      gr.addColorStop(1, 'rgba(128,128,128,0)');
+      g.fillStyle = gr;
+      g.fillRect(x + ox - rad, y + oy - rad, rad * 2, rad * 2);
+    }
+  }
+  const t = new THREE.CanvasTexture(c);
+  t.wrapS = t.wrapT = THREE.RepeatWrapping;
+  return t;
+}
+
+export function buildWorld(world: World, tx: TextureSet, assets?: Assets): BuiltWorld {
   resetBuildOutputs();
   const rng = new Rng(mixSeed(world.seed, 0xb17d));
   const group = new THREE.Group();
@@ -38,19 +85,37 @@ export function buildWorld(world: World, tx: TextureSet): BuiltWorld {
 
   // ---------------------------------------------------------------- materials
   const std = (o: THREE.MeshStandardMaterialParameters) => new THREE.MeshStandardMaterial({ roughness: 0.95, metalness: 0, ...o });
+  const pbr = assets?.pbr ?? {};
+  /**
+   * Photo-scanned material when loaded, procedural fallback otherwise.
+   * repeat = how many photo tiles per UV unit (UVs are meters / scale).
+   */
+  const photo = (key: PbrKey, repeat: number, fallback: THREE.MeshStandardMaterialParameters, extra: THREE.MeshStandardMaterialParameters = {}) => {
+    const p = pbr[key];
+    if (!p) return std({ ...fallback, ...extra });
+    const rep = (t?: THREE.Texture) => {
+      if (!t) return undefined;
+      const c = t.clone();
+      c.repeat.set(repeat, repeat);
+      c.needsUpdate = true;
+      return c;
+    };
+    return std({ map: rep(p.map), normalMap: rep(p.normalMap), roughnessMap: rep(p.roughnessMap), roughness: 1, ...extra });
+  };
+  const macro = macroTexture(world.seed);
   const M = {
-    grass: std({ map: tx.grass }),
-    dirt: std({ map: tx.dirt }),
-    road: std({ map: tx.asphalt, bumpMap: tx.asphalt, bumpScale: 1.2, roughness: 0.88 }),
-    pavers: std({ map: tx.pavers, bumpMap: tx.pavers, bumpScale: 2 }),
-    curb: std({ map: tx.concrete, color: C('#9a9a94') }),
-    concrete: std({ map: tx.concrete, bumpMap: tx.concrete, bumpScale: 1 }),
-    mud: std({ map: tx.mud }),
+    grass: photo('grass', 2.5, { map: tx.grass }),
+    dirt: photo('dirt', 2.5, { map: tx.dirt }),
+    road: photo('asphalt', 2, { map: tx.asphalt, bumpMap: tx.asphalt, bumpScale: 1.2, roughness: 0.88 }),
+    pavers: photo('pavers', 1.6, { map: tx.pavers, bumpMap: tx.pavers, bumpScale: 2 }),
+    curb: photo('concrete', 0.4, { map: tx.concrete }, { color: C('#b4b2aa') }),
+    concrete: photo('concrete', 2, { map: tx.concrete, bumpMap: tx.concrete, bumpScale: 1 }),
+    mud: photo('dirt', 1.5, { map: tx.mud }, { color: C('#6e6455') }),
     paint: std({ color: C('#bdb595'), alphaMap: tx.paint, alphaTest: 0.45, roughness: 0.7, polygonOffset: true, polygonOffsetFactor: -2 }),
-    roofClay: std({ map: tx.roofClay, bumpMap: tx.roofClay, bumpScale: 2, roughness: 0.85 }),
-    roofSlate: std({ map: tx.roofSlate, bumpMap: tx.roofSlate, bumpScale: 2, roughness: 0.75 }),
-    roofFlat: std({ map: tx.roofFlat, bumpMap: tx.roofFlat, bumpScale: 1.5 }),
-    metal: std({ map: tx.metal, bumpMap: tx.metal, bumpScale: 1.5, roughness: 0.6, metalness: 0.35 }),
+    roofClay: photo('roofClay', 2, { map: tx.roofClay, bumpMap: tx.roofClay, bumpScale: 2, roughness: 0.85 }, { color: C('#c9b2a6') }),
+    roofSlate: photo('roofSlate', 2, { map: tx.roofSlate, bumpMap: tx.roofSlate, bumpScale: 2, roughness: 0.75 }, { color: C('#9a9a9a') }),
+    roofFlat: photo('roofFlat', 1.2, { map: tx.roofFlat, bumpMap: tx.roofFlat, bumpScale: 1.5 }),
+    metal: photo('metal', 1.4, { map: tx.metal, bumpMap: tx.metal, bumpScale: 1.5, roughness: 0.6, metalness: 0.35 }, { metalness: 0.3, color: C('#9b938c') }),
     door: std({ map: tx.door, roughness: 0.8 }),
     fence: std({ map: tx.fence, alphaTest: 0.5, side: THREE.DoubleSide, metalness: 0.5, roughness: 0.5, color: C('#8d8d86') }),
     props: std({ vertexColors: true, roughness: 0.7 }),
@@ -58,8 +123,9 @@ export function buildWorld(world: World, tx: TextureSet): BuiltWorld {
     chimney: std({ map: tx.concrete, color: C('#7a5446'), roughness: 1 }),
   };
   const facadeMat = new Map<FacadeStyle, THREE.MeshStandardMaterial>();
-  for (const [k, t] of Object.entries(tx.facades) as [FacadeStyle, THREE.Texture][])
-    facadeMat.set(k, std({ map: t, bumpMap: t, bumpScale: 0.8, roughness: 0.9 }));
+  for (const [k, f] of Object.entries(tx.facades) as [FacadeStyle, (typeof tx.facades)[FacadeStyle]][])
+    facadeMat.set(k, f.normalMap ? std({ map: f.map, normalMap: f.normalMap, roughness: 0.92 }) : std({ map: f.map, bumpMap: f.map, bumpScale: 0.8, roughness: 0.9 }));
+  for (const m of [M.grass, M.dirt, M.road, M.pavers, M.concrete, M.mud]) addMacroVariation(m, macro);
   const water = new THREE.MeshStandardMaterial({
     color: C('#0d1517'), roughness: 0.06, metalness: 0.1, normalMap: tx.waterNormal,
     normalScale: new THREE.Vector2(0.35, 0.35), transparent: true, opacity: 0.93,
@@ -388,6 +454,7 @@ export function buildWorld(world: World, tx: TextureSet): BuiltWorld {
   const tire = C('#0e0e0e');
   const shade = (c: THREE.Color, k: number) => c.clone().multiplyScalar(k);
 
+  const PS = new PropScatter(assets);
   for (const p of world.props) buildProp(p);
 
   function buildProp(p: Prop): void {
@@ -398,6 +465,8 @@ export function buildWorld(world: World, tx: TextureSet): BuiltWorld {
       case 'car': {
         const horizontal = p.w > p.h;
         const rot = (horizontal ? 0 : Math.PI / 2) + (pr.chance(0.5) ? Math.PI : 0) + pr.float(-0.07, 0.07);
+        // Photo-scanned car under a dusty cover: cars here have been parked for weeks.
+        if (PS.add('covered_car', cx, cz, -rot + Math.PI / 2)) break;
         const col = CAR[p.variant % CAR.length].clone().lerp(C('#6b675e'), pr.float(0.05, 0.3));
         const c = Math.cos(rot);
         const s = Math.sin(rot);
@@ -434,17 +503,24 @@ export function buildWorld(world: World, tx: TextureSet): BuiltWorld {
         for (const dx of [-0.7, 0.7]) PG.box(cx + dx * Math.cos(rot), 0, cz + dx * Math.sin(rot), 0.15, 0.12, 1.0, { rot, color: dark });
         // Spilled bags.
         for (let k = 0; k < pr.int(1, 4); k++)
-          PG.box(cx + pr.float(-1.2, 1.2), 0, cz + pr.float(0.6, 1.2), 0.5, 0.35, 0.45, { rot: pr.float(0, 3), color: C('#15171a') });
+          if (!PS.add('trashbag', cx + pr.float(-1.1, 1.1), cz + pr.float(0.7, 1.2), pr.float(0, 6.28), pr.float(0.8, 1.1)))
+            PG.box(cx + pr.float(-1.2, 1.2), 0, cz + pr.float(0.6, 1.2), 0.5, 0.35, 0.45, { rot: pr.float(0, 3), color: C('#15171a') });
         break;
       }
       case 'crate': {
+        const key = (['wooden_crate_02', 'old_military_crate', 'cardboard_box_01'] as const)[p.variant % 3];
+        if (PS.add(key, cx, cz, pr.float(-0.4, 0.4), key === 'old_military_crate' ? 0.8 : key === 'cardboard_box_01' ? 1.6 : 1.3)) {
+          if (key !== 'old_military_crate' && pr.chance(0.5)) PS.add('cardboard_box_01', cx + 0.1, cz - 0.05, pr.float(0, 3), 1.2, key === 'wooden_crate_02' ? 1.1 : 0.55);
+          break;
+        }
         const col = [C('#5c4a33'), C('#4d4434'), C('#3b4650')][p.variant];
         PG.box(cx, 0, cz, 1.2, 1.1, 1.2, { rot: pr.float(-0.3, 0.3), color: col });
         if (pr.chance(0.5)) PG.box(cx + 0.1, 1.1, cz - 0.05, 0.9, 0.8, 0.9, { rot: pr.float(-0.4, 0.4), color: shade(col, 0.85) });
         break;
       }
       case 'barrier': {
-        // Concrete jersey barrier + striped boom.
+        // Concrete jersey barrier.
+        if (PS.add('concrete_road_barrier', cx, cz, Math.PI / 2 + pr.float(-0.08, 0.08))) break;
         PG.box(cx, 0, cz, 1.2, 0.85, 1.9, { color: C('#7c7b75') });
         PG.box(cx, 0.85, cz, 0.6, 0.12, 1.9, { color: C('#86857f') });
         break;
@@ -479,7 +555,6 @@ export function buildWorld(world: World, tx: TextureSet): BuiltWorld {
       if ((x * 7 + y * 13) % 11 !== 0) continue;
       const lx = (x + 0.5) * TM;
       const lz = (y + 0.5) * TM;
-      PG.cylinder(lx, SW, lz, 0.07, 5.6, 6, C('#4b4d4f'));
       // Arm points toward the road.
       let dx = 0;
       let dz = 0;
@@ -487,9 +562,62 @@ export function buildWorld(world: World, tx: TextureSet): BuiltWorld {
       else if (at(x - 1, y) === T.ROAD) dx = -1;
       else if (at(x, y + 1) === T.ROAD) dz = 1;
       else if (at(x, y - 1) === T.ROAD) dz = -1;
+      if (PS.add('street_lamp_01', lx, lz, Math.atan2(dx, dz), 1, SW)) continue;
+      PG.cylinder(lx, SW, lz, 0.07, 5.6, 6, C('#4b4d4f'));
       PG.box(lx + dx * 0.6, 5.6, lz + dz * 0.6, dx ? 1.3 : 0.1, 0.1, dz ? 1.3 : 0.1, { color: C('#4b4d4f') });
       PG.box(lx + dx * 1.2, 5.45, lz + dz * 1.2, 0.5, 0.15, 0.3, { rot: dz ? Math.PI / 2 : 0, color: C('#2d2f30') });
     }
+  }
+
+  // ---------------------------------------------------------------- clutter
+  // Things people left behind, scattered with a per-world seed.
+  {
+    const cr = new Rng(mixSeed(world.seed, 0xc1077e));
+    const sx = world.start.x;
+    const sy = world.start.y;
+    for (let y = 1; y < world.h - 1; y++) {
+      for (let x = 1; x < world.w - 1; x++) {
+        const i = y * world.w + x;
+        if (world.blocked[i] || world.owner[i] !== OWNER_NONE) continue;
+        if (Math.abs(x - sx) < 2 && Math.abs(y - sy) < 2) continue;
+        const tt = at(x, y);
+        const r = cr.next();
+        const px = (x + cr.float(0.2, 0.8)) * TM;
+        const pz = (y + cr.float(0.2, 0.8)) * TM;
+        const rot = cr.float(0, Math.PI * 2);
+        if (tt === T.SIDEWALK) {
+          if (r < 0.012) PS.add('trashbag', px, pz, rot, cr.float(0.8, 1.1), SW);
+          else if (r < 0.018) PS.add('cardboard_box_01', px, pz, rot, 1.4, SW);
+          else if (r < 0.022) PS.add('old_tyre', px, pz, rot, 1, SW, Math.PI / 2);
+          else if (r < 0.026) PS.add('utility_box_01', px, pz, rot, 1, SW);
+        } else if (tt === T.CONCRETE) {
+          if (r < 0.02) PS.add('Barrel_01', px, pz, rot, 1);
+          else if (r < 0.03) PS.add('propane_tank', px, pz, rot, 1);
+          else if (r < 0.04) PS.add('metal_jerrycan', px, pz, rot, 1);
+          else if (r < 0.055) PS.add('old_tyre', px, pz, rot, 1, 0, Math.PI / 2);
+          else if (r < 0.065) PS.add('wooden_crate_02', px, pz, rot, 1.2);
+        } else if (tt === T.GRASS) {
+          if (r < 0.01) PS.add('tree_stump_01', px, pz, rot, cr.float(0.7, 1));
+          else if (r < 0.014) PS.add('old_tyre', px, pz, rot, 1, 0, Math.PI / 2);
+          // Benches face the park paths.
+          else if (r < 0.06) {
+            const dirs: [number, number][] = [[1, 0], [-1, 0], [0, 1], [0, -1]];
+            for (const [ddx, ddy] of dirs) {
+              if (at(x + ddx, y + ddy) !== T.DIRT) continue;
+              PS.add('painted_wooden_bench', (x + 0.5 + ddx * 0.3) * TM, (y + 0.5 + ddy * 0.3) * TM, Math.atan2(ddx, ddy));
+              break;
+            }
+          }
+        }
+      }
+    }
+    // Supplies stacked at the checkpoint.
+    const ys = world.floodlights.map((f) => f.y);
+    const ccz = ((Math.min(...ys) + Math.max(...ys)) / 2) * TM;
+    PS.add('old_military_crate', W + 9, ccz + 1.5, 0.2, 1);
+    PS.add('old_military_crate', W + 9.3, ccz + 1.5, 0.1, 1, 0.5);
+    PS.add('medical_box', W + 9.2, ccz + 1.4, 0.4, 1.4, 1.0);
+    for (let k = 0; k < 4; k++) PS.add('Barrel_01', W + 4 + k * 0.7, ccz - 7.5, k, 1);
   }
 
   // ---------------------------------------------------------------- fence
@@ -534,6 +662,11 @@ export function buildWorld(world: World, tx: TextureSet): BuiltWorld {
     mesh.updateMatrix();
     group.add(mesh);
     if (mat !== water && mat !== M.paint && mat !== litWindows && mat !== M.fence) pickables.push(mesh);
+  }
+
+  for (const im of PS.build()) {
+    group.add(im);
+    pickables.push(im);
   }
 
   // ---------------------------------------------------------------- trees (instanced)

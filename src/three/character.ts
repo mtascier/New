@@ -1,6 +1,167 @@
 import * as THREE from 'three';
+import * as SkeletonUtils from 'three/examples/jsm/utils/SkeletonUtils.js';
+import type { CharacterAsset } from './assets';
 
-export type Pose = 'idle' | 'walk' | 'search' | 'rest';
+export type Pose = 'idle' | 'walk' | 'run' | 'search' | 'rest';
+
+/** What the game needs from the player's body. */
+export interface Avatar {
+  readonly root: THREE.Group;
+  readonly flashlight: THREE.SpotLight;
+  /** speed in m/s while moving. */
+  update(dt: number, pose: Pose, speed: number): void;
+}
+
+const HEIGHT = 1.78;
+
+function makeFlashlight(): THREE.SpotLight {
+  const f = new THREE.SpotLight(0xfff1d6, 0, 26, 0.42, 0.55, 1.6);
+  f.castShadow = true;
+  f.shadow.mapSize.set(512, 512);
+  f.shadow.bias = -0.0008;
+  return f;
+}
+
+/** Silhouette material: only drawn where walls hide the body. */
+function xrayMaterial(): THREE.MeshBasicMaterial {
+  return new THREE.MeshBasicMaterial({
+    color: 0x5e5240, blending: THREE.AdditiveBlending, depthWrite: false, depthFunc: THREE.GreaterDepth, fog: false,
+  });
+}
+
+/** Keeps a clip in place: drops root translation on the horizontal plane. */
+function inPlace(clip: THREE.AnimationClip): THREE.AnimationClip {
+  const c = clip.clone();
+  c.tracks = c.tracks.filter((t) => !t.name.endsWith('.position') || /hips/i.test(t.name));
+  for (const t of c.tracks) {
+    if (!t.name.endsWith('.position')) continue;
+    const v = t.values;
+    const x0 = v[0];
+    const z0 = v[2];
+    for (let i = 0; i < v.length; i += 3) {
+      v[i] = x0;
+      v[i + 2] = z0;
+    }
+  }
+  return c;
+}
+
+/**
+ * Motion-captured character (Mixamo rig). Clips are cross-faded by pose:
+ * idle, walk, run, search (crouch) and rest (sit). Where a clip is missing,
+ * additive poses from the rig are layered over idle instead.
+ */
+export class AnimatedCharacter implements Avatar {
+  readonly root = new THREE.Group();
+  readonly flashlight = makeFlashlight();
+  private mixer: THREE.AnimationMixer;
+  private actions = new Map<string, THREE.AnimationAction>();
+  private current = '';
+  private additive = new Map<string, THREE.AnimationAction>();
+
+  constructor(asset: CharacterAsset) {
+    const model = SkeletonUtils.clone(asset.scene);
+    model.scale.setScalar(asset.scale);
+    model.updateMatrixWorld(true);
+    // Normalize height to a real adult.
+    const box = new THREE.Box3().setFromObject(model);
+    const h = box.max.y - box.min.y;
+    if (h > 0.1) model.scale.multiplyScalar(HEIGHT / h);
+    model.position.y = -box.min.y * (h > 0.1 ? HEIGHT / h : 1);
+    this.root.add(model);
+
+    const xray = xrayMaterial();
+    const skinned: THREE.SkinnedMesh[] = [];
+    model.traverse((o) => {
+      if (o instanceof THREE.SkinnedMesh) skinned.push(o);
+    });
+    for (const m of skinned) {
+      m.castShadow = true;
+      m.receiveShadow = true;
+      m.frustumCulled = false;
+      m.renderOrder = 2;
+      // The temporary mannequin gets plain, dark outdoor clothing colors.
+      const mats = Array.isArray(m.material) ? m.material : [m.material];
+      for (const mat of mats) {
+        if (mat instanceof THREE.MeshStandardMaterial || mat instanceof THREE.MeshPhongMaterial) {
+          if (asset.scale === 1) {
+            const joint = /joint/i.test(mat.name);
+            mat.color.set(joint ? '#262724' : '#5d604f');
+          }
+          if (mat instanceof THREE.MeshStandardMaterial) {
+            mat.roughness = 0.85;
+            mat.metalness = 0;
+          }
+        }
+      }
+      const ghost = new THREE.SkinnedMesh(m.geometry, xray);
+      ghost.bind(m.skeleton, m.bindMatrix);
+      ghost.renderOrder = 1;
+      ghost.frustumCulled = false;
+      m.parent!.add(ghost);
+    }
+
+    this.flashlight.position.set(0.14, 1.28, 0.22);
+    this.flashlight.target.position.set(0.3, -1, 7);
+    this.root.add(this.flashlight, this.flashlight.target);
+
+    this.mixer = new THREE.AnimationMixer(model);
+    const clips = asset.clips;
+    for (const name of ['idle', 'walk', 'run', 'search', 'rest']) {
+      const clip = clips[name];
+      if (!clip) continue;
+      const a = this.mixer.clipAction(inPlace(clip));
+      if (name === 'search') a.setLoop(THREE.LoopPingPong, Infinity);
+      this.actions.set(name, a);
+    }
+    // Additive layers from the rig (the temporary Xbot ships these).
+    for (const [name, key] of [['sneak_pose', 'search'], ['sad_pose', 'rest']] as const) {
+      const clip = clips[name];
+      if (!clip || this.actions.has(key)) continue;
+      THREE.AnimationUtils.makeClipAdditive(clip);
+      const sub = THREE.AnimationUtils.subclip(clip, name, 2, 3, 30);
+      const a = this.mixer.clipAction(sub);
+      a.blendMode = THREE.AdditiveAnimationBlendMode;
+      a.setEffectiveWeight(0);
+      a.play();
+      this.additive.set(key, a);
+    }
+    this.play('idle', 0);
+  }
+
+  private play(name: string, fade = 0.25): void {
+    const next = this.actions.get(name) ?? this.actions.get('idle');
+    if (!next || this.current === name) return;
+    const prev = this.actions.get(this.current);
+    this.current = name;
+    next.reset();
+    next.setEffectiveTimeScale(1);
+    next.setEffectiveWeight(1);
+    next.play();
+    if (prev && prev !== next) prev.crossFadeTo(next, fade, false);
+  }
+
+  update(dt: number, pose: Pose, speed: number): void {
+    // Clip choice; search/rest fall back to idle + additive layer.
+    let clip: string = pose;
+    if ((pose === 'search' || pose === 'rest') && !this.actions.has(pose)) clip = 'idle';
+    if (pose === 'run' && !this.actions.has('run')) clip = 'walk';
+    this.play(clip);
+    const a = this.actions.get(this.current);
+    if (a) {
+      // Keep feet planted: match playback rate to ground speed.
+      if (this.current === 'walk') a.setEffectiveTimeScale(THREE.MathUtils.clamp(speed / 1.45, 0.6, 1.6));
+      else if (this.current === 'run') a.setEffectiveTimeScale(THREE.MathUtils.clamp(speed / 3.3, 0.7, 1.4));
+      else a.setEffectiveTimeScale(1);
+    }
+    for (const [key, add] of this.additive) {
+      const target = pose === key ? 1 : 0;
+      const w = add.getEffectiveWeight();
+      add.setEffectiveWeight(w + (target - w) * Math.min(1, dt * 6));
+    }
+    this.mixer.update(dt);
+  }
+}
 
 interface Look {
   jacket: string;
@@ -9,8 +170,8 @@ interface Look {
   hair: string;
 }
 
-/** A procedural, realistically proportioned human (~1.78 m) with a hand-written walk cycle. */
-export class Character {
+/** Fallback when the character file cannot be loaded: a procedural human with a hand-written walk cycle. */
+export class ProceduralCharacter implements Avatar {
   readonly root = new THREE.Group();
   readonly flashlight: THREE.SpotLight;
   private hips = new THREE.Group();
@@ -163,11 +324,11 @@ export class Character {
 
   update(dt: number, pose: Pose, speed: number): void {
     this.t += dt;
-    const walking = pose === 'walk';
+    const walking = pose === 'walk' || pose === 'run';
     this.blend += ((walking ? 1 : 0) - this.blend) * Math.min(1, dt * 8);
     const crouchTarget = pose === 'search' ? 1 : pose === 'rest' ? 0.8 : 0;
     this.crouch += (crouchTarget - this.crouch) * Math.min(1, dt * 5);
-    if (walking) this.phase += dt * speed * 3.1;
+    if (walking) this.phase += dt * (speed / 3.2) * 3.1;
 
     const a = this.blend;
     const c = this.crouch;

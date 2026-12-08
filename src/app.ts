@@ -39,8 +39,15 @@ export class App {
     });
 
     this.game = new Game3D(document.getElementById('game')!, this);
-    this.load();
-    document.getElementById('loading')?.remove();
+    const bar = document.querySelector<HTMLElement>('#loading .loading-bar i');
+    void this.game
+      .init((f) => {
+        if (bar) bar.style.width = `${Math.round(f * 100)}%`;
+      })
+      .then(() => {
+        this.load();
+        document.getElementById('loading')?.remove();
+      });
 
     const persist = () => this.save();
     document.addEventListener('visibilitychange', () => {
@@ -90,7 +97,7 @@ export class App {
 
   /** Returning to a backgrounded tab/app: apply the time spent away. */
   private resume(): void {
-    if (!this.state || this.state.dead) return;
+    if (!this.state || this.state.dead || !this.world) return;
     const sum = applyOffline(this.state, Date.now(), this.game.env());
     if (sum) this.hud.offline(sum);
     this.save();
