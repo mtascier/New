@@ -368,23 +368,29 @@ export class Hud {
 
   intro(state: GameState, onStart: () => void): void {
     const pr = state.profile;
-    const card = el('div', 'card');
-    card.innerHTML = `
-      <div class="kicker">${t(`country.${pr.country}`)} · ${pr.town}</div>
-      <h2>${esc(pr.name)}</h2>
-      <div class="meta">${t('ui.age', { n: pr.age })} · ${t(`prof.${pr.profession}`)}</div>
-      <p>${esc(t('intro.crisis', { town: pr.town }))}</p>
-      <div class="hint">${t('intro.hint')}</div>`;
-    const row = el('div', 'row');
-    const go = el('button', 'btn primary');
+    const wrap = el('div', 'intro');
+    wrap.innerHTML = `
+      <div class="bar top"></div>
+      <div class="intro-text">
+        <div class="kicker">${t(`country.${pr.country}`)} · ${esc(pr.town)}</div>
+        <h1>${esc(pr.name)}</h1>
+        <div class="meta">${t('ui.age', { n: pr.age })} · ${t(`prof.${pr.profession}`)}</div>
+        <p>${esc(t('intro.crisis', { town: pr.town }))}</p>
+        <div class="hint">${t('intro.hint')}</div>
+      </div>
+      <div class="bar bottom"></div>`;
+    const go = el('button', 'btn primary intro-go');
     go.textContent = t('ui.start');
     go.onclick = () => {
-      this.closeModal();
+      wrap.classList.add('out');
+      setTimeout(() => this.closeModal(), 700);
       onStart();
     };
-    row.append(go);
-    card.append(row);
-    this.modal(card);
+    wrap.querySelector('.intro-text')!.append(go);
+    this.closeModal();
+    this.modalEl = wrap;
+    this.root.append(wrap);
+    this.cb.setBlocked(true);
   }
 
   offline(sum: OfflineSummary): void {

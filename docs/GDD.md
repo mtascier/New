@@ -83,8 +83,9 @@ Her yeni dünya bir **tohum (seed)** ile üretilir:
 
 ## 8. Görsel ve ses yönü
 
-- Yukarıdan bakış, gerçekçi oranlar, soluk ve koyu palet.
-- Dinamik ışık: gece, el feneri, yangın, sis, yağmur.
+- **3D**, üçüncü şahıs yüksek açılı kamera (çevrilebilir, yakınlaştırılabilir), gerçekçi oranlar, soluk ve koyu palet.
+- Dinamik ışık: güneş/ay döngüsü, el feneri, yangın, sis, yağmur; sinematik renk düzenleme, film greni.
+- Duvarlar oyuncuyu gizlemez (kesit/cutaway).
 - Arayüz: koyu, minimal, ince yazı tipi, ikon ağırlıklı.
 - Ses: ortam sesi odaklı (rüzgâr, telsiz cızırtısı, uzak sesler); sinematik ama sakin müzik.
 
@@ -93,7 +94,7 @@ Her yeni dünya bir **tohum (seed)** ile üretilir:
 | Katman | Seçim |
 |---|---|
 | Dil | TypeScript |
-| Oyun motoru | Phaser 3 |
+| Oyun motoru | Three.js (3D) |
 | Derleme | Vite |
 | Mobil paketleme | Capacitor (Android, sonra iOS) |
 | Kayıt | Web: IndexedDB · Mobil: yerel dosya · Sonra: bulut kaydı |

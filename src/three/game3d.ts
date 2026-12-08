@@ -95,6 +95,10 @@ export class Game3D {
   private hudTimer = 0;
   private saveTimer = 0;
   private time = 0;
+  // Adaptive quality: measured over short windows, steps down when slow.
+  private perfFrames = 0;
+  private perfTime = 0;
+  private qualityLevel = 0;
 
   constructor(container: HTMLElement, app: App) {
     this.app = app;
@@ -661,6 +665,33 @@ export class Game3D {
       app.save();
     }
     this.post.render(this.time);
+    this.adaptQuality(dt);
+  }
+
+  private adaptQuality(dt: number): void {
+    if (this.introActive || this.app.hud.hasModal()) return;
+    this.perfFrames++;
+    this.perfTime += dt;
+    if (this.perfTime < 3) return;
+    const fps = this.perfFrames / this.perfTime;
+    this.perfFrames = 0;
+    this.perfTime = 0;
+    if (fps >= 40 || this.qualityLevel >= 3) return;
+    this.qualityLevel++;
+    const pr = this.renderer.getPixelRatio();
+    if (this.qualityLevel === 1) {
+      this.post.bloom.enabled = false;
+      this.renderer.setPixelRatio(Math.max(1, pr * 0.8));
+    } else if (this.qualityLevel === 2) {
+      this.renderer.setPixelRatio(Math.max(0.85, pr * 0.8));
+      this.sun.shadow.mapSize.set(1024, 1024);
+      this.sun.shadow.map?.dispose();
+      this.sun.shadow.map = null;
+    } else {
+      this.renderer.setPixelRatio(0.75);
+      this.character.flashlight.castShadow = false;
+    }
+    this.onResize();
   }
 
   private walkSpeed(): number {
