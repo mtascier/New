@@ -116,9 +116,12 @@ Amaç: web'de oynanabilir, "bu oyun tutar mı" sorusunu cevaplayan bir dilim.
 - [ ] Kalıcı kayıt ve Seçenek C çevrimdışı ilerleme
 - [ ] Android APK derlemesi (Capacitor)
 
-## 11. Açık sorular
+## 11. Kararlar ve açık sorular
 
-- Oyunun adı
+Karara bağlananlar:
+- **Diller:** ilk sürüm Türkçe + İngilizce.
+- **Görseller:** tamamı kodla çiziliyor (Canvas 2D: şekil, ışık, gölge, doku, film greni). Görüntü üreten yapay zeka kullanılmıyor.
+
+Açık:
+- Oyunun adı (kod içinde çalışma adı: Crisis World)
 - Gelir modeli (ücretsiz + tek seferlik tam sürüm önerildi)
-- İlk sürümde hangi diller (TR + EN önerildi)
-- Sanat üretimi: hazır lisanslı paketler mi, özel çizim mi?
